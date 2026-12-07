@@ -742,49 +742,74 @@
 
 @php
   $user = auth()->user();
-  $punyaTitik = $user->punyaTitikAlamat();
+  $punyaTitik = $user ? $user->punyaTitikAlamat() : false;
   $besok = now()->addDay()->toDateString();
   $mulaiLangkah = ($errors->any() && ! $errors->hasAny(['keranjang', 'durasi_hari', 'tanggal_mulai'])) ? 2 : 1;
 
-  $fotoMenu = function ($m) {
-    $raw = trim((string) ($m->gambar_url ?? $m->gambar ?? $m->foto_url ?? $m->foto ?? $m->thumbnail ?? $m->image ?? ''));
-    if ($raw === '') return null;
-    if (\Illuminate\Support\Str::startsWith($raw, ['http://', 'https://', 'data:'])) return $raw;
-    $clean = preg_replace('#^/?(storage|public)/#', '', ltrim($raw, '/'));
-    if (! file_exists(public_path('storage/' . $clean)) && file_exists(public_path($clean))) return asset($clean);
-    return asset('storage/' . $clean);
-  };
-  $katalogTampil = collect($katalog)->all();
+  $bukaId = (int) data_get($buka ?? null, 'id', 0);
+  $bukaJenis = (string) data_get($buka ?? null, 'jenis', '');
 
-  if (class_exists(\App\Models\Paket::class)) {
-    $paketById = \App\Models\Paket::all()->keyBy('id');
-    $katalogTampil['paket'] = collect($katalogTampil['paket'] ?? [])->map(function ($row) use ($paketById, $fotoMenu) {
-      $arr = is_array($row) ? $row : (array) $row;
-      if (empty($arr['foto']) && isset($arr['id']) && $paketById->has($arr['id'])) {
-        $arr['foto'] = $fotoMenu($paketById->get($arr['id']));
+  $resolveFotoUrl = function (string $jenis, int $id, $rawFoto = null): ?string {
+    if (is_string($rawFoto)) {
+      $trim = trim($rawFoto);
+      if ($trim !== '' && ! str_starts_with($trim, 'data:')) {
+        return $trim;
       }
-      return $arr;
-    })->values();
-  }
-
-  $semuaMenu = \App\Models\Menu::latest('id')->get();
-  foreach (['makanan', 'minuman'] as $jenisMenu) {
-    $daftar = collect($katalogTampil[$jenisMenu] ?? [])->values();
-    $sudahAda = $daftar->map(fn ($x) => (int) data_get($x, 'id'))->all();
-    $tambahan = $semuaMenu
-      ->filter(fn ($m) => (($m->jenis ?? 'makanan') === 'minuman' ? 'minuman' : 'makanan') === $jenisMenu)
-      ->reject(fn ($m) => in_array((int) $m->id, $sudahAda, true))
-      ->map(fn ($m) => [
-        'jenis' => $jenisMenu,
-        'id' => (int) $m->id,
-        'nama' => $m->nama,
-        'deskripsi' => $m->deskripsi,
-        'isi' => null,
-        'harga' => (float) ($m->harga ?? 0),
-        'kalori' => $m->kalori,
-        'foto' => $fotoMenu($m),
+    }
+    if ($id > 0) {
+      return route('gambar.tampil', [
+        'tipe' => $jenis === 'paket' ? 'paket' : 'menu',
+        'id'   => $id,
       ]);
-    $katalogTampil[$jenisMenu] = $daftar->concat($tambahan->values())->values();
+    }
+    return null;
+  };
+
+  $barisTampil = collect($baris ?? [])->map(function ($row) use ($resolveFotoUrl) {
+    $arr = is_array($row) ? $row : (array) $row;
+    $jenis = (string) ($arr['jenis'] ?? 'makanan');
+    $refId = (int) ($arr['ref_id'] ?? $arr['paket_diet_id'] ?? $arr['item_id'] ?? $arr['paket_id'] ?? $arr['menu_id'] ?? 0);
+    $arr['foto'] = $resolveFotoUrl($jenis, $refId, $arr['foto'] ?? null);
+    return $arr;
+  })->values();
+
+  $katalogTampil = [
+    'paket' => collect($katalog['paket'] ?? [])->map(function ($row) use ($resolveFotoUrl) {
+      $arr = is_array($row) ? $row : (array) $row;
+      $id = (int) ($arr['id'] ?? 0);
+      return [
+        'jenis'          => 'paket',
+        'id'             => $id,
+        'nama'           => $arr['nama'] ?? '',
+        'deskripsi'      => $arr['deskripsi'] ?? '',
+        'isi'            => $arr['isi'] ?? null,
+        'harga'          => (float) ($arr['harga'] ?? 0),
+        'kalori'         => $arr['kalori'] ?? null,
+        'durasi_default' => $arr['durasi_default'] ?? null,
+        'foto'           => $resolveFotoUrl('paket', $id, $arr['foto'] ?? null),
+      ];
+    })->values(),
+    'makanan' => [],
+    'minuman' => [],
+  ];
+
+  if ($bukaId > 0 && in_array($bukaJenis, ['makanan', 'minuman'], true)) {
+    $katalogTampil[$bukaJenis] = collect($katalog[$bukaJenis] ?? [])
+      ->filter(fn ($row) => (int) data_get($row, 'id') === $bukaId)
+      ->map(function ($row) use ($bukaJenis, $resolveFotoUrl) {
+        $arr = is_array($row) ? $row : (array) $row;
+        $id = (int) ($arr['id'] ?? 0);
+        return [
+          'jenis'     => $bukaJenis,
+          'id'        => $id,
+          'nama'      => $arr['nama'] ?? '',
+          'deskripsi' => $arr['deskripsi'] ?? '',
+          'isi'       => $arr['isi'] ?? null,
+          'harga'     => (float) ($arr['harga'] ?? 0),
+          'kalori'    => $arr['kalori'] ?? null,
+          'foto'      => $resolveFotoUrl($bukaJenis, $id, $arr['foto'] ?? null),
+        ];
+      })->values();
   }
 @endphp
 
@@ -951,7 +976,7 @@
         <x-fp-i name="utensils" :size="38" />
         <span id="dtPhLabel">Menu FitMeal</span>
       </div>
-      <img id="dtImg" src="" alt="" hidden>
+      <img id="dtImg" src="" alt="" hidden onerror="this.hidden=true">
       <span class="co-det-badge cat" id="dtKind"></span>
       <span class="co-det-badge kcal" id="dtKcalBadge" hidden></span>
     </div>
@@ -1064,10 +1089,12 @@
     katalogUrl: @json(route('katalog.index')),
     promoUrl: @json(route('promo.cek')),
     ongkirUrl: @json(route('ongkir.hitung')),
+    gambarPaketUrl: @json(route('gambar.tampil', ['tipe' => 'paket', 'id' => 999999])),
+    gambarMenuUrl: @json(route('gambar.tampil', ['tipe' => 'menu', 'id' => 999999])),
     katalog: @json($katalogTampil),
     opsi: @json($opsi),
     kelMinuman: @json($kelompokMinuman),
-    items: @json($baris),
+    items: @json($barisTampil),
     maksQty: @json($maksQty ?? 20),
     maksHari: @json($maksHari ?? 30),
     durasiAwal: @json($durasiAwal ?? 1),
@@ -1108,9 +1135,22 @@
     if (n > C.maksHari) n = C.maksHari;
     return n;
   }
+  function itemRefId(i) {
+    return parseInt(i.ref_id || i.paket_diet_id || i.item_id || i.paket_id || i.menu_id || 0, 10) || 0;
+  }
+  function resolveFotoItem(i) {
+    if (i.foto && String(i.foto).indexOf('data:') !== 0) {
+      return i.foto;
+    }
+    var rid = itemRefId(i);
+    if (rid > 0) {
+      return (i.jenis === 'paket' ? C.gambarPaketUrl : C.gambarMenuUrl).replace('999999', String(rid));
+    }
+    return '';
+  }
   function katalogItemBy(jenis, nama, id) {
     var list = (C.katalog && C.katalog[jenis]) || [];
-    if (id != null) {
+    if (id != null && Number(id) > 0) {
       var byId = list.filter(function (x) { return Number(x.id) === Number(id); })[0];
       if (byId) return byId;
     }
@@ -1133,6 +1173,7 @@
       i.qty = Math.max(1, parseInt(i.qty || i.jumlah || 1, 10) || 1);
       i.tersedia = isItemTersedia(i);
       i.harga_satuan = itemHargaSatuan(i);
+      i.foto = resolveFotoItem(i);
 
       var idKey = 'id:' + i.id;
       var sigKey = 'sig:' + itemSig(i);
@@ -1144,7 +1185,7 @@
       var mode, h;
       if (isPaket) {
         mode = 'harian';
-        var kat = katalogItemBy('paket', i.nama, i.item_id || i.paket_id || i.menu_id || i.id);
+        var kat = katalogItemBy('paket', i.nama, itemRefId(i) || i.id);
         var defH = (kat && kat.durasi_default) || C.durasiAwal || 7;
         h = srvHari > 0 ? clampHari(srvHari, 1) : (saved && saved.hari ? clampHari(saved.hari, 1) : clampHari(defH, 1));
       } else {
@@ -1298,7 +1339,7 @@
     var isPaket = it.jenis === 'paket';
     var isHarian = isPaket || it.mode === 'harian';
     var h = isHarian ? clampHari(it.hari, 1) : 1;
-    var kat = katalogItemBy(it.jenis, it.nama, it.item_id || it.paket_id || it.menu_id);
+    var kat = katalogItemBy(it.jenis, it.nama, itemRefId(it));
     var opsiList = it.opsi || [];
 
     var jenisLabel = JENIS[it.jenis] || 'Menu';
@@ -1308,6 +1349,7 @@
     var fotoUrl = (kat && kat.foto) || it.foto || '';
     var img = el('dtImg');
     if (fotoUrl) {
+      img.onerror = function () { this.hidden = true; this.removeAttribute('src'); };
       img.src = fotoUrl;
       img.alt = it.nama;
       img.hidden = false;
@@ -1591,42 +1633,38 @@
       toast(pesan || (editId ? 'Custom paket diperbarui' : 'Masuk keranjang'));
     };
 
-    var doAdd = function () {
-      api('POST', C.storeUrl, {
-        jenis: it.jenis,
-        id: it.id,
-        qty: D.qty,
-        opsi: p.ids,
-        hari: chosenHari,
-        mode: chosenMode
-      }).then(function (r) {
+    // POST item baru terlebih dahulu agar item lama tidak hilang jika simpan gagal
+    api('POST', C.storeUrl, {
+      jenis: it.jenis,
+      id: it.id,
+      qty: D.qty,
+      opsi: p.ids,
+      hari: chosenHari,
+      mode: chosenMode
+    }).then(function (r) {
+      if (!r.ok) {
         busy = false; btn.disabled = false;
-        if (!r.ok) { el('dErr').textContent = pesanError(r.d); el('dErr').hidden = false; return; }
-        finalizeSave(r.d.items || [], r.d.pesan);
-      }).catch(function () {
-        busy = false; btn.disabled = false;
-        el('dErr').textContent = 'Koneksi bermasalah. Coba lagi.';
+        el('dErr').textContent = pesanError(r.d);
         el('dErr').hidden = false;
-      });
-    };
-
-    if (editId != null) {
-      api('DELETE', C.cartUrl + '/' + editId).then(function (delRes) {
-        if (!delRes.ok) {
+        return;
+      }
+      if (editId != null) {
+        api('DELETE', C.cartUrl + '/' + editId).then(function (delRes) {
           busy = false; btn.disabled = false;
-          el('dErr').textContent = pesanError(delRes.d);
-          el('dErr').hidden = false;
-          return;
-        }
-        doAdd();
-      }).catch(function () {
+          finalizeSave((delRes.ok ? delRes.d.items : r.d.items) || [], r.d.pesan);
+        }).catch(function () {
+          busy = false; btn.disabled = false;
+          finalizeSave(r.d.items || [], r.d.pesan);
+        });
+      } else {
         busy = false; btn.disabled = false;
-        el('dErr').textContent = 'Koneksi bermasalah. Coba lagi.';
-        el('dErr').hidden = false;
-      });
-    } else {
-      doAdd();
-    }
+        finalizeSave(r.d.items || [], r.d.pesan);
+      }
+    }).catch(function () {
+      busy = false; btn.disabled = false;
+      el('dErr').textContent = 'Koneksi bermasalah. Coba lagi.';
+      el('dErr').hidden = false;
+    });
   });
 
   function renderCart(animasi) {
@@ -1637,7 +1675,7 @@
       var isPaket = i.jenis === 'paket';
       var isHarian = isPaket || i.mode === 'harian';
       var h = isHarian ? clampHari(i.hari, 1) : 1;
-      var kat = katalogItemBy(i.jenis, i.nama, i.item_id || i.paket_id || i.menu_id);
+      var kat = katalogItemBy(i.jenis, i.nama, itemRefId(i));
       var fotoUrl = (kat && kat.foto) || i.foto || '';
       var opsiArr = i.opsi || [];
       var hasCustom = opsiArr.length > 0;
@@ -1762,8 +1800,9 @@
 
     if (act === 'edit-custom') {
       if (it.jenis !== 'paket') return;
-      var kat = katalogItemBy('paket', it.nama, it.item_id || it.paket_id || it.menu_id);
-      var targetId = kat ? kat.id : (it.item_id || it.paket_id || it.menu_id || it.id);
+      var rid = itemRefId(it);
+      var kat = katalogItemBy('paket', it.nama, rid);
+      var targetId = kat ? kat.id : (rid || it.id);
       bukaDialog('paket', targetId, it);
       return;
     }
@@ -2084,7 +2123,7 @@
   renderCart(false);
   setStep(@json($mulaiLangkah), true);
   observe(document);
-  if (initialAlamat.length >= 10) cariLokasi();
+  if (step === 1 && initialAlamat.length >= 10) cariLokasi();
   setTimeout(function () { if (map) map.invalidateSize(); }, 300);
 
   if (C.buka && C.buka.id) {

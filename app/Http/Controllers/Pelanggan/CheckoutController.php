@@ -28,19 +28,73 @@ class CheckoutController extends Controller
         $buka = null;
         if ($request->filled('paket')) {
             $buka = ['jenis' => 'paket', 'id' => (int) $request->query('paket')];
-        } elseif ($request->filled('menu') && ($m = Menu::find((int) $request->query('menu')))) {
+        } elseif ($request->filled('menu') && ($m = Menu::select(['id', 'jenis'])->find((int) $request->query('menu')))) {
             $buka = ['jenis' => $m->jenis === 'minuman' ? 'minuman' : 'makanan', 'id' => $m->id];
         }
 
+        // Arahkan foto ke GambarController agar tampil normal tanpa menyisipkan Base64 ke HTML
+        $baris = collect($keranjang->barisUser($user))->map(function ($row) {
+            $arr = is_array($row) ? $row : (array) $row;
+            $jenis = $arr['jenis'] ?? 'makanan';
+            $refId = (int) ($arr['ref_id'] ?? $arr['paket_diet_id'] ?? $arr['menu_id'] ?? 0);
+            $arr['foto'] = $this->urlGambar($jenis, $refId, $arr['foto'] ?? null);
+
+            return $arr;
+        })->values();
+
+        // Checkout hanya butuh data paket (untuk edit-custom) dan item $buka jika ada
+        $rawKatalog = $keranjang->katalog();
+        $katalogRingan = [
+            'paket' => collect($rawKatalog['paket'] ?? [])->map(function ($row) {
+                $arr = is_array($row) ? $row : (array) $row;
+                $id = (int) ($arr['id'] ?? 0);
+
+                return [
+                    'jenis'          => 'paket',
+                    'id'             => $id,
+                    'nama'           => $arr['nama'] ?? '',
+                    'deskripsi'      => $arr['deskripsi'] ?? '',
+                    'isi'            => $arr['isi'] ?? null,
+                    'harga'          => (float) ($arr['harga'] ?? 0),
+                    'kalori'         => $arr['kalori'] ?? null,
+                    'durasi_default' => $arr['durasi_default'] ?? null,
+                    'foto'           => $this->urlGambar('paket', $id, $arr['foto'] ?? null),
+                ];
+            })->values(),
+            'makanan' => [],
+            'minuman' => [],
+        ];
+
+        if ($buka && in_array($buka['jenis'], ['makanan', 'minuman'], true)) {
+            $jenisBuka = $buka['jenis'];
+            $katalogRingan[$jenisBuka] = collect($rawKatalog[$jenisBuka] ?? [])
+                ->filter(fn ($row) => (int) data_get($row, 'id') === (int) $buka['id'])
+                ->map(function ($row) use ($jenisBuka) {
+                    $arr = is_array($row) ? $row : (array) $row;
+                    $id = (int) ($arr['id'] ?? 0);
+
+                    return [
+                        'jenis'     => $jenisBuka,
+                        'id'        => $id,
+                        'nama'      => $arr['nama'] ?? '',
+                        'deskripsi' => $arr['deskripsi'] ?? '',
+                        'isi'       => $arr['isi'] ?? null,
+                        'harga'     => (float) ($arr['harga'] ?? 0),
+                        'kalori'    => $arr['kalori'] ?? null,
+                        'foto'      => $this->urlGambar($jenisBuka, $id, $arr['foto'] ?? null),
+                    ];
+                })->values();
+        }
+
         return view('checkout.index', [
-            'baris'          => $keranjang->barisUser($user),
-            'katalog'        => $keranjang->katalog(),
-            'opsi'           => $keranjang->daftarOpsi(),
+            'baris'           => $baris,
+            'katalog'         => $katalogRingan,
+            'opsi'            => $keranjang->daftarOpsi(),
             'kelompokMinuman' => OpsiKustomisasi::KELOMPOK_MINUMAN,
-            'durasiAwal'     => $keranjang->durasiAwal($user),
-            'maksHari'       => KeranjangService::MAKS_HARI,
-            'maksQty'        => KeranjangService::MAKS_QTY,
-            'buka'           => $buka,
+            'durasiAwal'      => $keranjang->durasiAwal($user),
+            'maksHari'        => KeranjangService::MAKS_HARI,
+            'maksQty'         => KeranjangService::MAKS_QTY,
+            'buka'            => $buka,
         ]);
     }
 
@@ -194,5 +248,24 @@ class CheckoutController extends Controller
         });
 
         return redirect()->route('pesanan.show', $pesanan)->with('auto_bayar', true);
+    }
+
+    private function urlGambar(string $jenis, int $id, ?string $foto): ?string
+    {
+        if (is_string($foto)) {
+            $foto = trim($foto);
+            if ($foto !== '' && ! str_starts_with($foto, 'data:')) {
+                return $foto;
+            }
+        }
+
+        if ($id > 0) {
+            return route('gambar.tampil', [
+                'tipe' => $jenis === 'paket' ? 'paket' : 'menu',
+                'id'   => $id,
+            ]);
+        }
+
+        return null;
     }
 }
